@@ -1,30 +1,101 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'dart:async';
 
 import 'package:eskpb/main.dart';
+import 'package:flutter/material.dart';
+import 'package:eskpb/services/auth_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+/// Auth palsu supaya test tidak butuh Supabase.
+class FakeAuthService implements AuthService {
+  FakeAuthService({this.failWith});
+
+  final String? failWith;
+  Session? _session;
+  final _controller = StreamController<AuthState>.broadcast();
+
+  @override
+  Session? get currentSession => _session;
+
+  @override
+  User? get currentUser => _session?.user;
+
+  @override
+  Stream<AuthState> get authChanges => _controller.stream;
+
+  @override
+  Future<void> signIn({required String email, required String password}) async {
+    if (failWith != null) throw AuthFailure(failWith!);
+    _session = Session(
+      accessToken: 'x',
+      tokenType: 'bearer',
+      user: User(
+        id: 'u1',
+        appMetadata: const {},
+        userMetadata: const {},
+        aud: 'authenticated',
+        createdAt: DateTime.now().toIso8601String(),
+        email: email,
+      ),
+    );
+    _controller.add(AuthState(AuthChangeEvent.signedIn, _session));
+  }
+
+  @override
+  Future<void> signOut() async {
+    _session = null;
+    _controller.add(AuthState(AuthChangeEvent.signedOut, null));
+  }
+}
+
+void useMobileScreen(WidgetTester tester) {
+  tester.view.physicalSize = const Size(440, 956);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('Belum login: splash lalu Login, error ramah saat gagal',
+      (tester) async {
+    useMobileScreen(tester);
+    await tester.pumpWidget(EskpbApp(
+      authService: FakeAuthService(failWith: 'Email atau password salah.'),
+    ));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    expect(find.text('Masuk ke e-SKPB'), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+    await tester.enterText(find.byType(TextField).at(0), 'a@student.its.ac.id');
+    await tester.enterText(find.byType(TextField).at(1), 'salah');
+    await tester.tap(find.text('Masuk ke e-SKPB'));
+    await tester.pumpAndSettle();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Email atau password salah.'), findsOneWidget);
+  });
+
+  testWidgets('Login berhasil ke Beranda, pindah tab, lalu keluar',
+      (tester) async {
+    useMobileScreen(tester);
+    final auth = FakeAuthService();
+    await tester.pumpWidget(EskpbApp(authService: auth));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).at(0), 'a@student.its.ac.id');
+    await tester.enterText(find.byType(TextField).at(1), 'benar');
+    await tester.tap(find.text('Masuk ke e-SKPB'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Beranda'), findsWidgets);
+
+    await tester.tap(find.text('Profil'));
+    await tester.pumpAndSettle();
+    expect(find.text('Beranda'), findsWidgets);
+
+    // Keluar (data profil butuh Supabase asli, jadi logout dipicu lewat service).
+    await auth.signOut();
+    await tester.pumpAndSettle();
+    expect(find.text('Masuk ke e-SKPB'), findsOneWidget);
   });
 }
